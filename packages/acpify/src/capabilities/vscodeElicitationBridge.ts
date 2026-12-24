@@ -14,6 +14,11 @@ import * as vscode from "vscode";
 type PropertySchema = acp.ElicitationPropertySchema;
 type Content = Record<string, acp.ElicitationContentValue>;
 type Value = acp.ElicitationContentValue;
+type PromptTarget = {
+  key: string;
+  schema: PropertySchema;
+  placeHolder: string;
+};
 
 function cancel(): acp.CreateElicitationResponse {
   return { action: "cancel" };
@@ -23,14 +28,11 @@ function labelFor(schema: PropertySchema, key: string): string {
   return schema.title ?? key;
 }
 
-function inputOptions(
-  schema: PropertySchema,
-  key: string,
-  placeHolder: string,
-): vscode.InputBoxOptions {
+function inputOptions(target: PromptTarget): vscode.InputBoxOptions {
+  const { schema } = target;
   return {
-    title: labelFor(schema, key),
-    placeHolder,
+    title: labelFor(schema, target.key),
+    placeHolder: target.placeHolder,
     ...(schema.description ? { prompt: schema.description } : {}),
     ...("default" in schema && schema.default != null
       ? { value: String(schema.default) }
@@ -40,13 +42,14 @@ function inputOptions(
 
 async function pickOne(
   values: string[],
-  schema: PropertySchema,
-  key: string,
-  placeHolder: string,
+  target: PromptTarget,
 ): Promise<string | undefined> {
   const pick = await vscode.window.showQuickPick(
     values.map((value) => ({ label: value })),
-    { title: labelFor(schema, key), placeHolder },
+    {
+      title: labelFor(target.schema, target.key),
+      placeHolder: target.placeHolder,
+    },
   );
   return pick?.label;
 }
@@ -57,70 +60,54 @@ function stringChoices(schema: PropertySchema): string[] | undefined {
   return schema.enum?.length ? schema.enum : undefined;
 }
 
-async function promptString(
-  key: string,
-  schema: PropertySchema,
-  placeHolder: string,
-): Promise<string | undefined> {
-  const choices = stringChoices(schema);
-  if (choices) return pickOne(choices, schema, key, placeHolder);
-  return vscode.window.showInputBox(inputOptions(schema, key, placeHolder));
+async function promptString(target: PromptTarget): Promise<string | undefined> {
+  const choices = stringChoices(target.schema);
+  if (choices) return pickOne(choices, target);
+  return vscode.window.showInputBox(inputOptions(target));
 }
 
-async function promptBoolean(
-  key: string,
-  schema: PropertySchema,
-  placeHolder: string,
-): Promise<boolean | undefined> {
-  const value = await pickOne(["true", "false"], schema, key, placeHolder);
+async function promptBoolean(target: PromptTarget): Promise<boolean | undefined> {
+  const value = await pickOne(["true", "false"], target);
   return value === undefined ? undefined : value === "true";
 }
 
 async function promptNumber(
-  key: string,
-  schema: PropertySchema & { type: "number" | "integer" },
-  placeHolder: string,
+  target: PromptTarget & { schema: PropertySchema & { type: "number" | "integer" } },
 ): Promise<number | undefined> {
-  const input = await vscode.window.showInputBox(inputOptions(schema, key, placeHolder));
+  const input = await vscode.window.showInputBox(inputOptions(target));
   if (input === undefined) return undefined;
-  const value = schema.type === "integer" ? Number.parseInt(input, 10) : Number(input);
+  const value = target.schema.type === "integer" ? Number.parseInt(input, 10) : Number(input);
   return Number.isNaN(value) ? undefined : value;
 }
 
 async function promptArray(
-  key: string,
-  schema: PropertySchema & { type: "array" },
-  placeHolder: string,
+  target: PromptTarget & { schema: PropertySchema & { type: "array" } },
 ): Promise<string[] | undefined> {
-  const values = "enum" in schema.items
-    ? schema.items.enum
-    : schema.items.anyOf.map((option) => option.const);
+  const values = "enum" in target.schema.items
+    ? target.schema.items.enum
+    : target.schema.items.anyOf.map((option) => option.const);
   const picks = await vscode.window.showQuickPick(
     values.map((value) => ({ label: value })),
     {
-      title: labelFor(schema, key),
-      placeHolder,
+      title: labelFor(target.schema, target.key),
+      placeHolder: target.placeHolder,
       canPickMany: true,
     },
   );
   return picks?.map((pick) => pick.label);
 }
 
-function promptValue(
-  key: string,
-  schema: PropertySchema,
-  placeHolder: string,
-): Promise<Value | undefined> {
-  switch (schema.type) {
+function promptValue(target: PromptTarget): Promise<Value | undefined> {
+  switch (target.schema.type) {
     case "boolean":
-      return promptBoolean(key, schema, placeHolder);
+      return promptBoolean(target);
     case "number":
     case "integer":
-      return promptNumber(key, schema, placeHolder);
+      return promptNumber(target as PromptTarget & { schema: PropertySchema & { type: "number" | "integer" } });
     case "array":
-      return promptArray(key, schema, placeHolder);
+      return promptArray(target as PromptTarget & { schema: PropertySchema & { type: "array" } });
     default:
-      return promptString(key, schema, placeHolder);
+      return promptString(target);
   }
 }
 
@@ -136,7 +123,7 @@ async function createForm(
     const placeHolder = entries.length > 1
       ? `[${index + 1}/${entries.length}] ${req.message}`
       : req.message;
-    const value = await promptValue(key, schema, placeHolder);
+    const value = await promptValue({ key, schema, placeHolder });
     if (value === undefined) return cancel();
     answers.push([key, value]);
   }
