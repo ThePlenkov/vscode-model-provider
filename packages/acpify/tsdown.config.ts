@@ -9,5 +9,6 @@ export default defineConfig({
     "capabilities/vscodeFsBridge": "./src/capabilities/vscodeFsBridge.ts",
     "capabilities/vscodeTerminalBridge": "./src/capabilities/vscodeTerminalBridge.ts",
     "capabilities/vscodePermissionBridge": "./src/capabilities/vscodePermissionBridge.ts",
+    "capabilities/vscodeElicitationBridge": "./src/capabilities/vscodeElicitationBridge.ts",
   },
 });
