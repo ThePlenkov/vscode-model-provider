@@ -50,6 +50,7 @@ import type * as acp from "@agentclientprotocol/sdk";
 // The real implementation file (vscodeElicitationBridge.ts) does not
 // exist yet. This RED-phase import will fail with "Cannot find module
 // …" until the PATCHER writes the implementation.
+import * as vscode from "vscode";
 import { makeElicitationHandlers } from "./vscodeElicitationBridge.js";
 
 /* Stub the `vscode` module because vitest does not load VS Code. */
@@ -61,7 +62,6 @@ vi.mock("vscode", () => ({
   },
 }));
 
-const vscode = await import("vscode");
 
 /* ─────────────────────── test fixtures ─────────────────────── */
 
@@ -115,8 +115,8 @@ const multiQuestionRequest = {
 
 describe("vscodeElicitationBridge", () => {
   beforeEach(() => {
-    vi.mocked(vscode.window.showQuickPick as ReturnType<typeof vi.fn>).mockReset();
-    vi.mocked(vscode.window.showInputBox as ReturnType<typeof vi.fn>).mockReset();
+    vi.mocked(vscode.window.showQuickPick).mockReset();
+    vi.mocked(vscode.window.showInputBox).mockReset();
   });
 
   it("single question, single-select, user picks an option: returns accept with the chosen label", async () => {
@@ -124,7 +124,7 @@ describe("vscodeElicitationBridge", () => {
     // cancel would still pass `action: "cancel"`. We assert the
     // chosen option made it into the response content, AND that
     // showQuickPick was invoked (so the prompt actually ran).
-    vi.mocked(vscode.window.showQuickPick as ReturnType<typeof vi.fn>).mockResolvedValue(
+    vi.mocked(vscode.window.showQuickPick).mockResolvedValue(
       { label: "npm", description: "" } as never,
     );
     const handlers = makeElicitationHandlers();
@@ -139,7 +139,7 @@ describe("vscodeElicitationBridge", () => {
     // Falsification trace: a buggy impl that only returns the FIRST
     // answer would still pass the single-question test. Assert all
     // requested properties are present in the response.
-    vi.mocked(vscode.window.showQuickPick as ReturnType<typeof vi.fn>)
+    vi.mocked(vscode.window.showQuickPick)
       .mockResolvedValueOnce({ label: "node", description: "" } as never)
       .mockResolvedValueOnce({ label: "vitest", description: "" } as never);
     const handlers = makeElicitationHandlers();
@@ -152,7 +152,7 @@ describe("vscodeElicitationBridge", () => {
   });
 
   it("user dismisses the quickpick: returns cancel", async () => {
-    vi.mocked(vscode.window.showQuickPick as ReturnType<typeof vi.fn>).mockResolvedValue(
+    vi.mocked(vscode.window.showQuickPick).mockResolvedValue(
       undefined,
     );
     const handlers = makeElicitationHandlers();
