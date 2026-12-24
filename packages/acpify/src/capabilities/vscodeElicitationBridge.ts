@@ -13,6 +13,7 @@ import * as vscode from "vscode";
 
 type PropertySchema = acp.ElicitationPropertySchema;
 type Content = Record<string, acp.ElicitationContentValue>;
+type Value = acp.ElicitationContentValue;
 
 function cancel(): acp.CreateElicitationResponse {
   return { action: "cancel" };
@@ -22,92 +23,125 @@ function labelFor(schema: PropertySchema, key: string): string {
   return schema.title ?? key;
 }
 
-function choices(schema: PropertySchema): string[] | undefined {
+function inputOptions(
+  schema: PropertySchema,
+  key: string,
+  placeHolder: string,
+): vscode.InputBoxOptions {
+  return {
+    title: labelFor(schema, key),
+    placeHolder,
+    ...(schema.description ? { prompt: schema.description } : {}),
+    ...("default" in schema && schema.default != null
+      ? { value: String(schema.default) }
+      : {}),
+  };
+}
+
+async function pickOne(
+  values: string[],
+  schema: PropertySchema,
+  key: string,
+  placeHolder: string,
+): Promise<string | undefined> {
+  const pick = await vscode.window.showQuickPick(
+    values.map((value) => ({ label: value })),
+    { title: labelFor(schema, key), placeHolder },
+  );
+  return pick?.label;
+}
+
+function stringChoices(schema: PropertySchema): string[] | undefined {
   if (schema.type !== "string") return undefined;
   if (schema.oneOf?.length) return schema.oneOf.map((option) => option.const);
-  if (schema.enum?.length) return schema.enum;
-  return undefined;
+  return schema.enum?.length ? schema.enum : undefined;
 }
 
 async function promptString(
   key: string,
   schema: PropertySchema,
-  breadcrumb: string,
+  placeHolder: string,
 ): Promise<string | undefined> {
-  const title = labelFor(schema, key);
-  const options = choices(schema);
-  if (options) {
-    const pick = await vscode.window.showQuickPick(
-      options.map((value) => ({ label: value })),
-      { title, placeHolder: breadcrumb },
-    );
-    return pick?.label;
-  }
-  const input: vscode.InputBoxOptions = { title, placeHolder: breadcrumb };
-  if (schema.description) input.prompt = schema.description;
-  if (schema.type === "string" && schema.default) input.value = schema.default;
-  return vscode.window.showInputBox(input);
+  const choices = stringChoices(schema);
+  if (choices) return pickOne(choices, schema, key, placeHolder);
+  return vscode.window.showInputBox(inputOptions(schema, key, placeHolder));
 }
 
-async function promptValue(
+async function promptBoolean(
   key: string,
   schema: PropertySchema,
-  breadcrumb: string,
-): Promise<acp.ElicitationContentValue | undefined> {
-  if (schema.type === "boolean") {
-    const pick = await vscode.window.showQuickPick(
-      [
-        { label: "true" },
-        { label: "false" },
-      ],
-      { title: labelFor(schema, key), placeHolder: breadcrumb },
-    );
-    return pick ? pick.label === "true" : undefined;
-  }
+  placeHolder: string,
+): Promise<boolean | undefined> {
+  const value = await pickOne(["true", "false"], schema, key, placeHolder);
+  return value === undefined ? undefined : value === "true";
+}
 
-  if (schema.type === "number" || schema.type === "integer") {
-    const inputOptions: vscode.InputBoxOptions = {
+async function promptNumber(
+  key: string,
+  schema: PropertySchema & { type: "number" | "integer" },
+  placeHolder: string,
+): Promise<number | undefined> {
+  const input = await vscode.window.showInputBox(inputOptions(schema, key, placeHolder));
+  if (input === undefined) return undefined;
+  const value = schema.type === "integer" ? Number.parseInt(input, 10) : Number(input);
+  return Number.isNaN(value) ? undefined : value;
+}
+
+async function promptArray(
+  key: string,
+  schema: PropertySchema & { type: "array" },
+  placeHolder: string,
+): Promise<string[] | undefined> {
+  const values = "enum" in schema.items
+    ? schema.items.enum
+    : schema.items.anyOf.map((option) => option.const);
+  const picks = await vscode.window.showQuickPick(
+    values.map((value) => ({ label: value })),
+    {
       title: labelFor(schema, key),
-      placeHolder: breadcrumb,
-    };
-    if (schema.description) inputOptions.prompt = schema.description;
-    if (schema.default != null) inputOptions.value = String(schema.default);
-    const input = await vscode.window.showInputBox(inputOptions);
-    if (input === undefined) return undefined;
-    const value = schema.type === "integer" ? Number.parseInt(input, 10) : Number(input);
-    return Number.isNaN(value) ? undefined : value;
-  }
+      placeHolder,
+      canPickMany: true,
+    },
+  );
+  return picks?.map((pick) => pick.label);
+}
 
-  if (schema.type === "array") {
-    const items = "enum" in schema.items
-      ? schema.items.enum
-      : schema.items.anyOf.map((option) => option.const);
-    const picks = await vscode.window.showQuickPick(
-      items.map((value) => ({ label: value })),
-      { title: labelFor(schema, key), placeHolder: breadcrumb, canPickMany: true },
-    );
-    return picks?.map((pick) => pick.label);
+function promptValue(
+  key: string,
+  schema: PropertySchema,
+  placeHolder: string,
+): Promise<Value | undefined> {
+  switch (schema.type) {
+    case "boolean":
+      return promptBoolean(key, schema, placeHolder);
+    case "number":
+    case "integer":
+      return promptNumber(key, schema, placeHolder);
+    case "array":
+      return promptArray(key, schema, placeHolder);
+    default:
+      return promptString(key, schema, placeHolder);
   }
-
-  return promptString(key, schema, breadcrumb);
 }
 
 async function createForm(
   req: acp.CreateElicitationRequest & { mode: "form" },
   signal?: AbortSignal,
 ): Promise<acp.CreateElicitationResponse> {
-  const properties = req.requestedSchema.properties ?? {};
-  const entries = Object.entries(properties);
-  const content: Content = {};
+  const entries = Object.entries(req.requestedSchema.properties ?? {});
+  const answers: Array<[string, Value]> = [];
 
   for (const [index, [key, schema]] of entries.entries()) {
     if (signal?.aborted) return cancel();
-    const breadcrumb = entries.length > 1 ? `[${index + 1}/${entries.length}] ${req.message}` : req.message;
-    const value = await promptValue(key, schema, breadcrumb);
+    const placeHolder = entries.length > 1
+      ? `[${index + 1}/${entries.length}] ${req.message}`
+      : req.message;
+    const value = await promptValue(key, schema, placeHolder);
     if (value === undefined) return cancel();
-    content[key] = value;
+    answers.push([key, value]);
   }
 
+  const content = Object.fromEntries(answers) as Content;
   return { action: "accept", content };
 }
 
